@@ -1,25 +1,23 @@
-
-
 import random
-import math
 import copy 
+import re
+import unicodedata
 from typing import List, Tuple
 import networkx as nx
 from models import TargetPoint
 
+# Cache global de distancias para evitar recalculo de caminho entre os mesmos nos.
 dist_cache = {}
 
 def generate_random_population(cities_indexes: List[TargetPoint], population_size: int) -> List[List[TargetPoint]]:
-
+    """Gera a populacao inicial como permutacoes aleatorias dos pontos de entrega."""
     return [
         random.sample(cities_indexes, len(cities_indexes))
         for _ in range(population_size)
     ]
 
-
-
-
 def calculate_distance(Gp, source: TargetPoint, destination: TargetPoint) -> float:
+    """Calcula a menor distancia no grafo entre dois pontos, usando cache."""
     key = (source.nearest_node, destination.nearest_node)
     if key in dist_cache:
         return dist_cache[key]
@@ -31,31 +29,92 @@ def calculate_distance(Gp, source: TargetPoint, destination: TargetPoint) -> flo
     dist_cache[key] = d
     return d
 
+def _normalize_location_key(value: str) -> str:
+    """Normaliza texto para matching robusto de localidades/enderecos."""
+    normalized = unicodedata.normalize("NFKD", value)
+    normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    normalized = normalized.lower()
+    normalized = re.sub(r"[^a-z0-9 ]", " ", normalized)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized
 
-def calculate_fitness(Gp, path: List[TargetPoint], priority_penalty=500 ) -> float:
-   
-    distance = 0
+def _resolve_toll_cost(destination_address: str, normalized_tolls: dict) -> float:
+    """Retorna o custo de pedagio para o destino atual, se houver correspondencia."""
+    normalized_destination = _normalize_location_key(destination_address)
+    toll_cost = 0.0
+    for location_key, cost in normalized_tolls.items():
+        if location_key in normalized_destination:
+            toll_cost += cost
+    return toll_cost
+
+def calculate_fitness(
+    Gp,
+    path: List[TargetPoint],
+    priority_penalty=500,
+    max_route_distance=None,
+    max_distance_penalty_factor=20,
+    high_priority_min=3,
+    high_priority_max_position=3,
+    priority_deadline_penalty=1200,
+    toll_by_location=None,
+    toll_penalty_factor=1.0,
+) -> float:
+    """Calcula o custo total da rota com distancia, prioridade e restricoes de negocio."""
+    total_cost = 0
+    # Distancia percorrida pura (sem penalidades), usada para regra de distancia maxima.
+    travel_distance = 0
     n = len(path)
+    # Contador de entregas realizadas (ignora o ponto inicial/final).
+    delivered_count = 0
 
+    # Soma de prioridades ainda nao atendidas; gera penalidade enquanto houver itens relevantes pendentes.
     total_priority = sum(item.priority for item in path)
+    # Mapa de pedagios normalizado para matching textual por destino.
+    normalized_tolls = {
+        _normalize_location_key(location): float(cost)
+        for location, cost in (toll_by_location or {}).items()
+    }
 
     for i in range(n):
+        # A rota e tratada como ciclo: o ultimo ponto conecta com o primeiro.
         source = path[i]
         destination = path[(i + 1) % n]
+        segment_distance = calculate_distance(Gp, source, destination)
+        travel_distance += segment_distance
+        total_cost += segment_distance
+        total_cost += _resolve_toll_cost(destination.address, normalized_tolls) * toll_penalty_factor
+
+        if not destination.start:
+            delivered_count += 1
+            # Penaliza atendimento tardio de pontos prioritarios.
+            if (
+                destination.priority >= high_priority_min
+                and high_priority_max_position is not None
+                and delivered_count > high_priority_max_position
+            ):
+                delay_positions = delivered_count - high_priority_max_position
+                total_cost += delay_positions * priority_deadline_penalty
 
         total_priority -= destination.priority
         
         if (total_priority <0):
-            raise "invalid priority calculation"
+            raise Exception("invalid priority calculation")
         
-        distance += calculate_distance(Gp, source, destination)
-        distance += total_priority * priority_penalty
+        # Mantem a penalidade original: quanto mais prioridade acumulada restante, maior o custo.
+        total_cost += total_priority * priority_penalty
+
+    # Penalidade adicional quando excede o limite de distancia da rota.
+    if max_route_distance is not None and travel_distance > max_route_distance:
+        exceeded_distance = travel_distance - max_route_distance
+        total_cost += exceeded_distance * max_distance_penalty_factor
+
     if (total_priority > 0):
-        raise "invalid priority calculation"        
-    return distance
+        raise Exception("invalid priority calculation")
+
+    return total_cost
 
 def order_crossover(parent1: List[TargetPoint], parent2: List[TargetPoint]) -> List[TargetPoint]:
-
+    """Operador OX (Order Crossover): preserva ordem relativa sem duplicar cidades."""
     length = len(parent1)
 
     # Choose two random indices for the crossover
@@ -101,7 +160,7 @@ def order_crossover(parent1: List[TargetPoint], parent2: List[TargetPoint]) -> L
 #           for _ in range(3)]
 
 def mutate(solution:  List[TargetPoint], mutation_probability: float) ->  List[TargetPoint]:
- 
+    """Mutacao simples por troca de vizinhos adjacentes."""
     mutated_solution = copy.deepcopy(solution)
 
 
@@ -121,7 +180,7 @@ def mutate(solution:  List[TargetPoint], mutation_probability: float) ->  List[T
     return mutated_solution
 
 def sort_population(population: List[List[TargetPoint]], fitness: List[float]) -> Tuple[List[List[TargetPoint]], List[float]]:
-
+    """Ordena a populacao pelo fitness (menor custo primeiro)."""
     # Combine lists into pairs
     combined_lists = list(zip(population, fitness))
 
@@ -133,9 +192,33 @@ def sort_population(population: List[List[TargetPoint]], fitness: List[float]) -
 
     return sorted_population, sorted_fitness
 
-def execute_generation(Gp, start_point: TargetPoint, population: List[List[TargetPoint]]):
-
-    population_fitness = [calculate_fitness(Gp, [start_point] + individual + [start_point]) for individual in population]  
+def execute_generation(
+    Gp,
+    start_point: TargetPoint,
+    population: List[List[TargetPoint]],
+    max_route_distance=None,
+    max_distance_penalty_factor=20,
+    high_priority_min=3,
+    high_priority_max_position=3,
+    priority_deadline_penalty=1200,
+    toll_by_location=None,
+    toll_penalty_factor=1.0,
+):
+    """Avalia todos os individuos da geracao e retorna o melhor."""
+    population_fitness = [
+        calculate_fitness(
+            Gp,
+            [start_point] + individual + [start_point],
+            max_route_distance=max_route_distance,
+            max_distance_penalty_factor=max_distance_penalty_factor,
+            high_priority_min=high_priority_min,
+            high_priority_max_position=high_priority_max_position,
+            priority_deadline_penalty=priority_deadline_penalty,
+            toll_by_location=toll_by_location,
+            toll_penalty_factor=toll_penalty_factor,
+        )
+        for individual in population
+    ]
         
     sorted_population, sorted_fitness = sort_population(population,  population_fitness)
     best_fitness = sorted_fitness[0]
@@ -144,7 +227,7 @@ def execute_generation(Gp, start_point: TargetPoint, population: List[List[Targe
     return best_fitness, best_individual, sorted_population
 
 def generate_new_population(sorted_current_population: List[List[TargetPoint]], best_individual: List[TargetPoint], population_size: int, mutation_propbability: float)-> List[TargetPoint]:
-
+    """Cria nova populacao via elitismo + selecao + crossover + mutacao."""
     new_population = []
 
     new_population.append(best_individual)
@@ -163,16 +246,42 @@ def generate_new_population(sorted_current_population: List[List[TargetPoint]], 
         new_population.append(child1)
     return new_population
 
-def execute_until_no_better_result(Gp, number_repeat: int, start_point: TargetPoint, targets: List[TargetPoint], population_size: int, mutation_probability: float):
-
+def execute_until_no_better_result(
+    Gp,
+    number_repeat: int,
+    start_point: TargetPoint,
+    targets: List[TargetPoint],
+    population_size: int,
+    mutation_probability: float,
+    max_route_distance=None,
+    max_distance_penalty_factor=20,
+    high_priority_min=3,
+    high_priority_max_position=3,
+    priority_deadline_penalty=1200,
+    toll_by_location=None,
+    toll_penalty_factor=1.0,
+):
+    """Executa o AG ate ficar N geracoes sem melhorar o melhor fitness global."""
     repeated = 0
     global_best_fitness = None
     global_best_individual = None
     generation = 0
     population = generate_random_population(targets, population_size)
+
     while repeated < number_repeat:
         
-        best_fitness, best_individual, sorted_population = execute_generation(Gp, start_point, population)
+        best_fitness, best_individual, sorted_population = execute_generation(
+            Gp,
+            start_point,
+            population,
+            max_route_distance=max_route_distance,
+            max_distance_penalty_factor=max_distance_penalty_factor,
+            high_priority_min=high_priority_min,
+            high_priority_max_position=high_priority_max_position,
+            priority_deadline_penalty=priority_deadline_penalty,
+            toll_by_location=toll_by_location,
+            toll_penalty_factor=toll_penalty_factor,
+        )
 
         if global_best_fitness == None:
             global_best_fitness = best_fitness

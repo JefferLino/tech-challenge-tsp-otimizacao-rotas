@@ -49,9 +49,10 @@ O objetivo é calcular o melhor trajeto para entregas, considerando prioridades 
   - networkx
   - ollama
   - numpy
+  - scipy
 
 Instalação:
-pip install osmnx geopandas shapely networkx ollama numpy
+pip install osmnx geopandas shapely networkx ollama numpy scipy
 
 ------------------------------------------------------------
 🚀 Como Executar
@@ -90,10 +91,46 @@ Saída esperada:
 ------------------------------------------------------------
 🧩 Funcionalidades Extras
 ------------------------------------------------------------
-- Penalidade de prioridade: pontos com maior prioridade influenciam o cálculo de fitness
+- Restrição de distância máxima da rota:
+  - Define um limite de distância total permitido para a rota
+  - Se a rota ultrapassa o limite, o fitness recebe penalidade proporcional ao excesso
+- Restrição de prazo para prioridade alta:
+  - Pontos com prioridade alta devem aparecer cedo na ordem de visitas
+  - Se um ponto prioritário for visitado após a posição limite, o fitness recebe penalidade por atraso
+- Restrição de pedágio por localidade de destino:
+  - Permite definir custos extras por cidade/bairro/rua no destino da entrega
+  - Quando o destino combina com uma chave de pedágio, o custo é somado ao fitness
 - Cache de distâncias para otimizar performance
 - Integração com LLM (Ollama) para interface conversacional
 - Testes automatizados em test.py
+
+------------------------------------------------------------
+📏 Parâmetros das novas restrições
+------------------------------------------------------------
+Na função `calculate_fitness` em `genetic_algorithm.py`:
+
+- `max_route_distance`: distância máxima permitida para a rota (em metros).
+- `max_distance_penalty_factor`: fator de penalidade aplicado ao excedente de distância.
+- `high_priority_min`: prioridade mínima para considerar um ponto como prioritário.
+- `high_priority_max_position`: posição máxima desejada para visita dos pontos prioritários.
+- `priority_deadline_penalty`: penalidade por atraso de posição para pontos prioritários.
+- `toll_by_location`: dicionário com custo de pedágio por chave textual de localidade.
+- `toll_penalty_factor`: fator multiplicador para calibrar o impacto dos pedágios no fitness.
+
+Exemplo de leitura:
+- Se `max_route_distance=9000` e a rota totaliza `9800`, o excesso `800` recebe penalização.
+- Se `high_priority_max_position=3` e um ponto de prioridade alta é visitado em 5º, há penalidade de atraso.
+- Se `toll_by_location={"coelho lisboa": 12.0}`, toda visita a destino que contenha `coelho lisboa` recebe custo extra de pedágio.
+
+Exemplo de configuração no `run.py`:
+```
+TOLL_BY_LOCATION = {
+    "coelho lisboa": 12.0,
+    "monte serrat": 8.0,
+    "azevedo soares": 10.0,
+}
+TOLL_PENALTY_FACTOR = 1.0
+```
 
 ------------------------------------------------------------
 📌 Próximos Passos
