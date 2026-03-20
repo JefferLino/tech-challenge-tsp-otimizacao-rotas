@@ -58,6 +58,12 @@ def calculate_fitness(
     priority_deadline_penalty=1200,
     toll_by_location=None,
     toll_penalty_factor=1.0,
+    fuel_stations=None,
+    fuel_tank_range=None,
+    fuel_reserve=0,
+    fuel_station_proximity_max=None,
+    fuel_infeasible_penalty=300000,
+    fuel_refuel_penalty=250,
 ) -> float:
     """Calcula o custo total da rota com distancia, prioridade e restricoes de negocio."""
     total_cost = 0
@@ -74,6 +80,7 @@ def calculate_fitness(
         _normalize_location_key(location): float(cost)
         for location, cost in (toll_by_location or {}).items()
     }
+    remaining_fuel = fuel_tank_range if fuel_tank_range is not None else None
 
     for i in range(n):
         # A rota e tratada como ciclo: o ultimo ponto conecta com o primeiro.
@@ -83,6 +90,63 @@ def calculate_fitness(
         travel_distance += segment_distance
         total_cost += segment_distance
         total_cost += _resolve_toll_cost(destination.address, normalized_tolls) * toll_penalty_factor
+
+        # Restricao de combustivel: penaliza individuos inviaveis ao longo da evolucao.
+        if remaining_fuel is not None:
+            if segment_distance + fuel_reserve <= remaining_fuel:
+                remaining_fuel -= segment_distance
+            else:
+                feasible_refuel_candidates = []
+                for station in (fuel_stations or []):
+                    try:
+                        distance_to_station = calculate_distance(Gp, source, station)
+                        distance_station_to_destination = calculate_distance(Gp, station, destination)
+                    except Exception:
+                        continue
+
+                    if distance_to_station + fuel_reserve > remaining_fuel:
+                        continue
+                    if distance_station_to_destination + fuel_reserve > fuel_tank_range:
+                        continue
+
+                    if (
+                        fuel_station_proximity_max is not None
+                        and distance_to_station > fuel_station_proximity_max
+                    ):
+                        continue
+
+                    feasible_refuel_candidates.append(
+                        (distance_to_station, distance_station_to_destination)
+                    )
+
+                # Fallback: se nao houver posto "proximo", aceita qualquer posto alcancavel.
+                if not feasible_refuel_candidates:
+                    for station in (fuel_stations or []):
+                        try:
+                            distance_to_station = calculate_distance(Gp, source, station)
+                            distance_station_to_destination = calculate_distance(Gp, station, destination)
+                        except Exception:
+                            continue
+
+                        if distance_to_station + fuel_reserve > remaining_fuel:
+                            continue
+                        if distance_station_to_destination + fuel_reserve > fuel_tank_range:
+                            continue
+
+                        feasible_refuel_candidates.append(
+                            (distance_to_station, distance_station_to_destination)
+                        )
+
+                if feasible_refuel_candidates:
+                    _, best_station_to_destination = min(
+                        feasible_refuel_candidates, key=lambda item: item[1]
+                    )
+                    total_cost += fuel_refuel_penalty
+                    remaining_fuel = fuel_tank_range - best_station_to_destination
+                else:
+                    # Penaliza fortemente o individuo, mas sem interromper a geracao.
+                    total_cost += fuel_infeasible_penalty
+                    remaining_fuel = max(0, fuel_tank_range - segment_distance)
 
         if not destination.start:
             delivered_count += 1
@@ -203,6 +267,12 @@ def execute_generation(
     priority_deadline_penalty=1200,
     toll_by_location=None,
     toll_penalty_factor=1.0,
+    fuel_stations=None,
+    fuel_tank_range=None,
+    fuel_reserve=0,
+    fuel_station_proximity_max=None,
+    fuel_infeasible_penalty=300000,
+    fuel_refuel_penalty=250,
 ):
     """Avalia todos os individuos da geracao e retorna o melhor."""
     population_fitness = [
@@ -216,6 +286,12 @@ def execute_generation(
             priority_deadline_penalty=priority_deadline_penalty,
             toll_by_location=toll_by_location,
             toll_penalty_factor=toll_penalty_factor,
+            fuel_stations=fuel_stations,
+            fuel_tank_range=fuel_tank_range,
+            fuel_reserve=fuel_reserve,
+            fuel_station_proximity_max=fuel_station_proximity_max,
+            fuel_infeasible_penalty=fuel_infeasible_penalty,
+            fuel_refuel_penalty=fuel_refuel_penalty,
         )
         for individual in population
     ]
@@ -260,6 +336,12 @@ def execute_until_no_better_result(
     priority_deadline_penalty=1200,
     toll_by_location=None,
     toll_penalty_factor=1.0,
+    fuel_stations=None,
+    fuel_tank_range=None,
+    fuel_reserve=0,
+    fuel_station_proximity_max=None,
+    fuel_infeasible_penalty=300000,
+    fuel_refuel_penalty=250,
 ):
     """Executa o AG ate ficar N geracoes sem melhorar o melhor fitness global."""
     repeated = 0
@@ -281,6 +363,12 @@ def execute_until_no_better_result(
             priority_deadline_penalty=priority_deadline_penalty,
             toll_by_location=toll_by_location,
             toll_penalty_factor=toll_penalty_factor,
+            fuel_stations=fuel_stations,
+            fuel_tank_range=fuel_tank_range,
+            fuel_reserve=fuel_reserve,
+            fuel_station_proximity_max=fuel_station_proximity_max,
+            fuel_infeasible_penalty=fuel_infeasible_penalty,
+            fuel_refuel_penalty=fuel_refuel_penalty,
         )
 
         if global_best_fitness == None:
