@@ -4,10 +4,11 @@ from models import TargetPoint, AddressInput, FuelStation
 # from ollama import chat  # Dependencia do Ollama desativada para debug local.
 from map_functions import get_multidigraph, get_address_list, get_address, get_fuel_stations
 from genetic_algorithm import execute_until_no_better_result
+from visualization import show_tsp_dashboard
 from datetime import datetime
 
 POPULATION_SIZE=50
-REPEAT_FITNESS_GENERATIONS=1200
+REPEAT_FITNESS_GENERATIONS=50
 # Restricoes de negocio usadas no fitness.
 MAX_ROUTE_DISTANCE = 9000
 MAX_DISTANCE_PENALTY_FACTOR = 25
@@ -232,7 +233,12 @@ def _apply_fuel_constraint(
 
     return output_route
 
-def get_route_from(place, start_address_input: str, address_list_input: list[str])-> list[str]:
+def get_route_from(
+    place,
+    start_address_input: str,
+    address_list_input: list[str],
+    return_metadata: bool = False,
+)-> list[str]:
     """A partir de um local, calcular uma entrega a partir de um ponto de partida inicial e uma lista de ruas, retorna uma lista da melhor trajeto possivel
 
     Args:
@@ -261,7 +267,7 @@ def get_route_from(place, start_address_input: str, address_list_input: list[str
     fuel_stations = get_fuel_stations(place, Gp)
 
     # Executa o AG com as restricoes configuradas.
-    generation, best_individual, global_best_fitness = execute_until_no_better_result(
+    generation, best_individual, global_best_fitness, fitness_history = execute_until_no_better_result(
         Gp,
         REPEAT_FITNESS_GENERATIONS,
         start_point,
@@ -281,10 +287,20 @@ def get_route_from(place, start_address_input: str, address_list_input: list[str
         fuel_station_proximity_max=FUEL_STATION_PROXIMITY_MAX,
         fuel_infeasible_penalty=FUEL_INFEASIBLE_PENALTY,
         fuel_refuel_penalty=FUEL_REFUEL_PENALTY,
+        return_fitness_history=True,
     )
 
     # Aplica restricao de combustivel na saida final.
-    return _apply_fuel_constraint(Gp, best_individual, fuel_stations)
+    final_route = _apply_fuel_constraint(Gp, best_individual, fuel_stations)
+
+    if return_metadata:
+        return {
+            "route": final_route,
+            "best_individual": best_individual,
+            "fitness_history": fitness_history,
+        }
+
+    return final_route
     
 # Mapa de funcoes que a LLM pode invocar.
 available_functions = {
@@ -304,15 +320,23 @@ def run_local_debug():
         "R. Monte Serrat;134;0",
         "R. Antonio de Barros;1789;3",
         "R. Azevedo Soares;990;0",
+        "R. Tuiuti;1534;0",
+        "R. Itapura;1030;0",
+        "R. Coelho Lisboa;710;0",
+        "R. Apucarana;1230;0",
+        "R. Cantagalo;940;0",
+        "R. Monte Serrat;420;0",
+        "R. Azevedo Soares;1260;0",
     ]
 
     print("Iniciando simulacao local (sem Ollama)")
     print_timestamp()
-    result = get_route_from(place, start_address_input, address_list_input)
+    result = get_route_from(place, start_address_input, address_list_input, return_metadata=True)
     print("Rota calculada")
     print_timestamp()
-    for idx, address in enumerate(result, start=1):
+    for idx, address in enumerate(result["route"], start=1):
         print(f"{idx}. {address}")
+    show_tsp_dashboard(result["fitness_history"])
 
 # -------- BLOCO OLLAMA (comentado para debug local) --------
 # Prompt inicial da conversa.

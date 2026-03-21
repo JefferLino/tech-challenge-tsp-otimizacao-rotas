@@ -342,6 +342,7 @@ def execute_until_no_better_result(
     fuel_station_proximity_max=None,
     fuel_infeasible_penalty=300000,
     fuel_refuel_penalty=250,
+    return_fitness_history=False,
 ):
     """Executa o AG ate ficar N geracoes sem melhorar o melhor fitness global."""
     repeated = 0
@@ -349,6 +350,7 @@ def execute_until_no_better_result(
     global_best_individual = None
     generation = 0
     population = generate_random_population(targets, population_size)
+    fitness_history = []
 
     while repeated < number_repeat:
         
@@ -385,6 +387,8 @@ def execute_until_no_better_result(
             else:
                 repeated+=1
 
+        fitness_history.append((generation, global_best_fitness))
+
         population = generate_new_population(sorted_population, global_best_individual, population_size, mutation_probability)
 
         generation+=1
@@ -395,6 +399,9 @@ def execute_until_no_better_result(
 
     for item in global_best_individual:
         print(item.address)
+
+    if return_fitness_history:
+        return generation, global_best_individual, global_best_fitness, fitness_history
 
     return generation, global_best_individual, global_best_fitness
         
