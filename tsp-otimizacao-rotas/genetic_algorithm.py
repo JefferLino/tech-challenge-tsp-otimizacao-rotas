@@ -50,7 +50,7 @@ def _resolve_toll_cost(destination_address: str, normalized_tolls: dict) -> floa
 def calculate_fitness(
     Gp,
     path: List[TargetPoint],
-    priority_penalty=500,
+    priority_penalty=8000,
     max_route_distance=None,
     max_distance_penalty_factor=20,
     high_priority_min=3,
@@ -62,7 +62,7 @@ def calculate_fitness(
     fuel_tank_range=None,
     fuel_reserve=0,
     fuel_station_proximity_max=None,
-    fuel_infeasible_penalty=300000,
+    fuel_infeasible_penalty=3000,
     fuel_refuel_penalty=250,
 ) -> float:
     """Calcula o custo total da rota com distancia, prioridade e restricoes de negocio."""
@@ -397,8 +397,10 @@ def execute_until_no_better_result(
 
     global_best_individual = [start_point] + global_best_individual  + [start_point]
 
+    i = 1
     for item in global_best_individual:
-        print(item.address)
+        print(str(i) + "." + item.address)
+        i+=1
 
     if return_fitness_history:
         return generation, global_best_individual, global_best_fitness, fitness_history

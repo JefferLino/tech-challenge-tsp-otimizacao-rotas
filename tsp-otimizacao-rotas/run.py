@@ -1,8 +1,15 @@
 import json
 import networkx as nx
+from pathlib import Path
 from models import AddressInput, TargetPoint, FuelStation
 from ollama import chat
-from map_functions import get_multidigraph, get_address_list, get_address, get_fuel_stations
+from map_functions import (
+    get_multidigraph,
+    get_address_list,
+    get_address,
+    get_fuel_stations,
+    save_route_image,
+)
 from genetic_algorithm import execute_until_no_better_result
 from datetime import datetime
 
@@ -27,6 +34,7 @@ FUEL_RESERVE = 300
 FUEL_STATION_PROXIMITY_MAX = 1200
 FUEL_INFEASIBLE_PENALTY = 300000
 FUEL_REFUEL_PENALTY = 250
+DEFAULT_ROUTE_IMAGE_PATH = "outputs/melhor_trajeto.png"
 
 def print_timestamp():
     """Imprime timestamp para facilitar leitura de etapas no terminal."""
@@ -44,19 +52,29 @@ def _distance_or_none(Gp, source_node: int, destination_node: int) -> float | No
     except nx.NetworkXNoPath:
         return None
 
-def _decorate_route_with_refuel_stops(
+def _build_route_with_refuel_stops(
     Gp,
     route_points: list[TargetPoint],
     stations: list[FuelStation],
-) -> list[str]:
-    """
-    Insere postos usados na saida final, marcando com (P).
-    Mantem o AG como fonte da otimizacao; aqui e apenas composicao de output.
-    """
+) -> list[dict]:
+    """Monta a rota final com entregas e postos inseridos para abastecimento."""
     if len(route_points) < 2:
-        return [point.address for point in route_points]
+        return [
+            {
+                "point": point,
+                "label": point.address,
+                "is_fuel_stop": False,
+            }
+            for point in route_points
+        ]
 
-    output = [route_points[0].address]
+    output = [
+        {
+            "point": route_points[0],
+            "label": route_points[0].address,
+            "is_fuel_stop": False,
+        }
+    ]
     remaining_fuel = FUEL_TANK_RANGE
 
     for idx in range(len(route_points) - 1):
@@ -65,8 +83,20 @@ def _decorate_route_with_refuel_stops(
         leg_distance = _distance_or_none(Gp, current.nearest_node, nxt.nearest_node)
 
         if leg_distance is None:
-            output.append(f"[ALERTA] Trecho sem caminho: {current.address} -> {nxt.address}")
-            output.append(nxt.address)
+            output.append(
+                {
+                    "point": nxt,
+                    "label": f"[ALERTA] Trecho sem caminho: {current.address} -> {nxt.address}",
+                    "is_fuel_stop": False,
+                }
+            )
+            output.append(
+                {
+                    "point": nxt,
+                    "label": nxt.address,
+                    "is_fuel_stop": False,
+                }
+            )
             remaining_fuel = FUEL_TANK_RANGE
             continue
 
@@ -89,15 +119,33 @@ def _decorate_route_with_refuel_stops(
 
             if station_candidates:
                 station, _, distance_station_to_next = min(station_candidates, key=lambda item: item[2])
-                output.append(station.address + " (P)")
+                output.append(
+                    {
+                        "point": station,
+                        "label": station.address + " - Posto de Gasolina",
+                        "is_fuel_stop": True,
+                    }
+                )
                 remaining_fuel = FUEL_TANK_RANGE - distance_station_to_next
             else:
-                output.append(f"[ALERTA] Sem posto viavel no trecho: {current.address} -> {nxt.address}")
+                output.append(
+                    {
+                        "point": current,
+                        "label": f"[ALERTA] Sem posto viavel no trecho: {current.address} -> {nxt.address}",
+                        "is_fuel_stop": False,
+                    }
+                )
                 remaining_fuel = max(0, FUEL_TANK_RANGE - leg_distance)
         else:
             remaining_fuel -= leg_distance
 
-        output.append(nxt.address)
+        output.append(
+            {
+                "point": nxt,
+                "label": nxt.address,
+                "is_fuel_stop": False,
+            }
+        )
 
     return output
 
@@ -105,15 +153,16 @@ def get_route_from(
     place,
     start_address_input: str,
     address_list_input: list[str],
+    output_image_path: str | None = DEFAULT_ROUTE_IMAGE_PATH,
 )-> list[str]:
-    """A partir de um local, calcular uma entrega a partir de um ponto de partida inicial e uma lista de ruas, retorna uma lista da melhor trajeto possivel
+    """A partir de um local, calcular uma entrega a partir de um ponto de partida inicial e uma lista de pontos a visitar, incluindo ruas e postos de gasolinas, retorna uma lista do melhor trajeto possivel
 
     Args:
         place: Nome da localidade onde se encontram todos os endereços, por exemplo "Tatuape, Sao Paulo, Brazil".
         start_address_input: Uma string com campos separada por ';': primeira coluna : nome da rua, segunda coluna: numero da rua, terceira coluna: prioridade(5 para urgente, 3 para alta, 2 para media e 0 para qualquer outra). Exemplo: Rua Tuiuti;567;5
         address_list_input: uma lista de strings com campos separada por ';': primeira coluna : nome da rua, segunda coluna: numero da rua, terceira coluna: prioridade(5 para urgente, 3 para alta, 2 para media e 0 para qualquer outra). Exemplo: [['Rua Tuiuti;567;5', ['Rua Tuiuti;4456;0']
     Returns:
-        Uma lista contendo a ordem das ruas a serem visitadas
+        Uma lista numerada na ordem do nome dos lugares a serem visitadas. Alguns casos poderão ser postos de gasolina. Exibir todos os endereços sem remover nenhum.
     """
     print(start_address_input)
     print(address_list_input)
@@ -156,7 +205,30 @@ def get_route_from(
         fuel_refuel_penalty=FUEL_REFUEL_PENALTY,
     )
 
-    return _decorate_route_with_refuel_stops(Gp, best_individual, fuel_stations)
+    decorated_route = _build_route_with_refuel_stops(Gp, best_individual, fuel_stations)
+
+    print("Com postos de gasolina")
+    for item in decorated_route:
+        print(item["label"])
+
+    if output_image_path:
+        save_route_image(
+            G,
+            Gp,
+            decorated_route,
+            output_image_path,
+            title=f"Melhor trajeto - {place}",
+        )
+        print(f"Imagem da rota salva em: {Path(output_image_path).resolve()}")
+
+    ordem = []
+
+    count = 1
+    for stop in decorated_route:
+        ordem.append(str(count) + ". " + stop["label"])
+        count+=1
+
+    return ordem #[stop["label"] for stop in decorated_route]
     
 # Mapa de funcoes que a LLM pode invocar.
 available_functions = {
@@ -168,7 +240,7 @@ messages = [
         "role": "user",
         "content": (
             "Gostaria de saber o melhor trajeto no Tatuapé, SP saindo de R. Tuiuti, 1123 "
-            "e passando nos pontos: R. Serra de Bragança - 1450, R. Itapura - 820, "
+            "e passando nos pontos: R. Serra de Bragança - 1450, R. Itapura - 129, "
             "R. Coelho Lisboa - 455, R. Apucarana - 978, R. Cantagalo - 602, "
             "R. Monte Serrat - 134, R. Antônio de Barros - 1789 (prioridade alta), "
             "R. Azevedo Soares - 990. "
@@ -221,33 +293,3 @@ if tool_calls:
 else:
     print(assistant_message.content)
 
-
-#def run_local_debug():
-#    """Executa o fluxo principal sem depender de LLM/Ollama."""
-#    place = "Tatuape, Sao Paulo, Brazil"
-#    start_address_input = "R. Tuiuti;1123;5"
-#    address_list_input = [
-#        "R. Serra de Braganca;1450;0",
-#        "R. Itapura;820;0",
-#        "R. Coelho Lisboa;455;0",
-#        "R. Apucarana;978;0",
-#        "R. Cantagalo;602;0",
-#        "R. Monte Serrat;134;0",
-#        "R. Antonio de Barros;1789;3",
-#        "R. Azevedo Soares;990;0",
-#        "R. Tuiuti;1534;0",
-#        "R. Itapura;1030;0",
-#        "R. Coelho Lisboa;710;0",
-#        "R. Apucarana;1230;0",
-#    ]
-#
-#    print("Iniciando simulacao local (sem Ollama)")
-#    print_timestamp()
-#    result = get_route_from(place, start_address_input, address_list_input)
-#    print("Rota calculada")
-#    print_timestamp()
-#    for idx, address in enumerate(result, start=1):
-#        print(f"{idx}. {address}")
-
-
-# run_local_debug()

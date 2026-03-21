@@ -1,5 +1,8 @@
 import osmnx as ox
 import geopandas as gpd
+import matplotlib.pyplot as plt
+import networkx as nx
+from pathlib import Path
 from models import TargetPoint, AddressInput, FuelStation
 from shapely.geometry import Point
 
@@ -96,3 +99,99 @@ def get_fuel_stations(place, Gp) -> list[FuelStation]:
         )
 
     return result
+
+def save_route_image(
+    G,
+    Gp,
+    route_points: list,
+    output_path: str,
+    title: str = "Melhor trajeto calculado",
+) -> str:
+    """Salva uma imagem com o trajeto real entre os pontos da rota."""
+    if len(route_points) < 2:
+        raise ValueError("A rota precisa ter pelo menos dois pontos para gerar a imagem.")
+
+    normalized_points = []
+    for item in route_points:
+        if isinstance(item, dict):
+            normalized_points.append(item)
+        else:
+            normalized_points.append(
+                {
+                    "point": item,
+                    "label": getattr(item, "address", ""),
+                    "is_fuel_stop": False,
+                }
+            )
+
+    routes = []
+    for source_item, destination_item in zip(normalized_points, normalized_points[1:]):
+        source = source_item["point"]
+        destination = destination_item["point"]
+        try:
+            routes.append(
+                nx.shortest_path(
+                    Gp,
+                    source=source.nearest_node,
+                    target=destination.nearest_node,
+                    weight="length",
+                )
+            )
+        except nx.NetworkXNoPath as exc:
+            raise ValueError(
+                f"Sem caminho entre '{source.address}' e '{destination.address}'."
+            ) from exc
+
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, ax = ox.plot_graph_routes(
+        G,
+        routes,
+        route_colors=["#fffb00"] * len(routes),
+        route_linewidths=4,
+        node_size=0,
+        bgcolor="white",
+        edge_color="#bfc5cc",
+        edge_linewidth=0.8,
+        show=False,
+        close=False,
+    )
+
+    delivery_xs = []
+    delivery_ys = []
+    fuel_xs = []
+    fuel_ys = []
+    for item in normalized_points:
+        node_data = G.nodes[item["point"].nearest_node]
+        if item["is_fuel_stop"]:
+            fuel_xs.append(node_data["x"])
+            fuel_ys.append(node_data["y"])
+        else:
+            delivery_xs.append(node_data["x"])
+            delivery_ys.append(node_data["y"])
+
+    if delivery_xs:
+        ax.scatter(delivery_xs, delivery_ys, c="#003049", s=70, zorder=5)
+    if fuel_xs:
+        ax.scatter(fuel_xs, fuel_ys, c="#2a9d8f", s=90, marker="^", zorder=6)
+
+    for index, item in enumerate(normalized_points, start=1):
+        point = item["point"]
+        node_data = G.nodes[point.nearest_node]
+        ax.annotate(
+            str(index),
+            (node_data["x"], node_data["y"]),
+            xytext=(0, 8),
+            textcoords="offset points",
+            ha="center",
+            color="#2a9d8f" if item["is_fuel_stop"] else "#003049",
+            fontsize=9,
+            fontweight="bold",
+            zorder=6,
+        )
+
+    ax.set_title(title)
+    fig.savefig(output, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    return str(output)
